@@ -62,6 +62,50 @@ def test_last_year_breaks_ties():
     assert teams.index("A") < teams.index("B")
 
 
+def test_opponent_quality_counts_fbs_wins_only():
+    # FCS team F goes 10-1: 9 wins over FCS teams, 1 over FBS team Z, loss to A.
+    # FBS team P goes 2-8: 1 win over FBS team Y, 1 over FCS team C1.
+    # Beating F and beating P should be worth the same (1 FBS win each).
+    fcs = {f"C{i}" for i in range(1, 10)}
+    pairs = [("F", c) for c in sorted(fcs)] + [("F", "Z"), ("P", "Y"), ("P", "C1")]
+    pairs += [(f"L{i}", "P") for i in range(1, 8)]
+    pairs += [("A", "F"), ("B", "P")]
+    df = pd.DataFrame(
+        [
+            {
+                "homeTeam": w, "awayTeam": l, "homePoints": 28, "awayPoints": 7,
+                "homeClassification": "fcs" if w in fcs | {"F"} else "fbs",
+                "awayClassification": "fcs" if l in fcs | {"F"} else "fbs",
+            }
+            for w, l in pairs
+        ]
+    )
+    out = get_worster(df, EMPTY_LY).set_index("team")
+    assert out.loc["F", "wins"] == 10 and out.loc["F", "fbs_wins"] == 1
+    assert out.loc["P", "wins"] == 2 and out.loc["P", "fbs_wins"] == 1
+    assert out.loc["A", "wins_from_1best"] == out.loc["B", "wins_from_1best"] == 1
+    # The displayed record still counts every win
+    assert out.loc["A", "wins"] == 1 and out.loc["A", "fbs_wins"] == 0
+
+
+def test_fcs_wins_dont_count_toward_own_rank():
+    # A is 3-0 but two wins are over FCS teams; B is 2-0, both over FBS teams.
+    pairs = [("A", "C1"), ("A", "C2"), ("A", "X"), ("B", "Y"), ("B", "Z")]
+    fcs = {"C1", "C2"}
+    df = pd.DataFrame(
+        [
+            {
+                "homeTeam": w, "awayTeam": l, "homePoints": 28, "awayPoints": 7,
+                "homeClassification": "fbs",
+                "awayClassification": "fcs" if l in fcs else "fbs",
+            }
+            for w, l in pairs
+        ]
+    )
+    teams = list(get_worster(df, EMPTY_LY)["team"])
+    assert teams.index("B") < teams.index("A")
+
+
 def test_ties_are_dropped():
     df = pd.DataFrame(
         [{"home_team": "A", "away_team": "B", "home_points": 21, "away_points": 21}]

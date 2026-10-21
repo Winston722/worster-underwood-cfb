@@ -51,15 +51,17 @@ A weighted least-squares regression model that estimates team strength from marg
 A pure win/loss résumé system with no margin of victory. Teams are sorted by a cascading key that rewards both the quality of teams you've beaten and penalizes you for losses to weak teams.
 
 **Sort priority (cascading):**
-1. Wins (descending)
+1. FBS wins (descending)
 2. For each depth `i` from 1 to K (default 15):
-   - `wins_from_ibest` — win total of the i-th best opponent you defeated (descending)
-   - `wins_from_iworst` — win total of the i-th worst team that defeated you (descending)
+   - `wins_from_ibest` — FBS-win total of the i-th best opponent you defeated (descending)
+   - `wins_from_iworst` — FBS-win total of the i-th worst team that defeated you (descending)
 3. Last year's equivalent metrics as a final tiebreaker
+
+Only wins over FBS teams count, both for a team's own ranking and for the quality of its opponents. A 10-win FCS team with one FBS win is worth the same as a 2-8 FBS team with one FBS win and one FCS win, and an FBS team's wins over FCS teams don't move it up. The `wins`/`losses` columns still show the full record for display. FBS membership is taken from each season's game data, so a team moving up from FCS is judged by the division it played in that year.
 
 Ties are dropped (a tie produces neither a win nor a loss and cannot be represented cleanly in a pure win/loss system). FCS-only schedules are included in the raw data but FBS-only output is filtered in `batch/model.py`.
 
-**Output columns:** `Rank, team, wins, losses, wins_from_1best, wins_from_1worst, ..., ly_wins, ly_losses, ...`
+**Output columns:** `Rank, team, wins, losses, fbs_wins, wins_from_1best, wins_from_1worst, ..., ly_wins, ly_losses, ly_fbs_wins, ...`
 
 ---
 

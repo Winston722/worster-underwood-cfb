@@ -13,6 +13,24 @@ __all__ = ["get_worster", "get_worster_rating", "NO_LOSS"]
 NO_LOSS = np.iinfo(np.int16).max
 
 
+def _fbs_teams(df: pd.DataFrame) -> set[str] | None:
+    """
+    Return the set of FBS team names in a raw games DataFrame, or None if the
+    DataFrame carries no classification columns (every team is then treated as FBS).
+    """
+    df = df.rename(columns={
+        "home_team": "homeTeam",
+        "away_team": "awayTeam",
+        "home_classification": "homeClassification",
+        "away_classification": "awayClassification",
+    })
+    if not {"homeClassification", "awayClassification"}.issubset(df.columns):
+        return None
+    fbs_home = df.loc[df["homeClassification"] == "fbs", "homeTeam"]
+    fbs_away = df.loc[df["awayClassification"] == "fbs", "awayTeam"]
+    return set(fbs_home).union(fbs_away)
+
+
 def _prepare_worster_schedule(df: pd.DataFrame) -> pd.DataFrame:
     """
     Extract ['winner', 'loser'] from a raw games DataFrame.
@@ -53,24 +71,34 @@ def _prepare_worster_schedule(df: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame({"winner": winners, "loser": losers})
 
 
-def create_team_metrics(schedule: pd.DataFrame, K: int = 15, prefix: str = "") -> pd.DataFrame:
+def create_team_metrics(
+    schedule: pd.DataFrame,
+    K: int = 15,
+    prefix: str = "",
+    fbs_teams: set[str] | None = None,
+) -> pd.DataFrame:
     """
     Build résumé features for every team in the schedule.
 
+    Team quality is measured in FBS wins only: a 10-win FCS team with one
+    FBS win is worth the same as a 2-8 FBS team with one FBS win and one FCS win.
+    wins/losses still report the full record.
+
     Columns produced (per team):
-        {prefix}wins, {prefix}losses,
-        {prefix}wins_from_1best  ... {prefix}wins_from_{K}best   (win totals of beaten opponents, best-to-worst)
-        {prefix}wins_from_1worst ... {prefix}wins_from_{K}worst  (win totals of opponents who beat you, worst-to-best)
+        {prefix}wins, {prefix}losses, {prefix}fbs_wins,
+        {prefix}wins_from_1best  ... {prefix}wins_from_{K}best   (FBS win totals of beaten opponents, best-to-worst)
+        {prefix}wins_from_1worst ... {prefix}wins_from_{K}worst  (FBS win totals of opponents who beat you, worst-to-best)
 
     Args:
-        schedule: DataFrame with ['winner', 'loser'] columns.
-        K:        Depth of résumé ladder (default 15).
-        prefix:   Column prefix, e.g. "ly_" for last-year features.
+        schedule:  DataFrame with ['winner', 'loser'] columns.
+        K:         Depth of résumé ladder (default 15).
+        prefix:    Column prefix, e.g. "ly_" for last-year features.
+        fbs_teams: FBS team names for this season. None treats every team as FBS.
     """
     assert {"winner", "loser"}.issubset(schedule.columns), "schedule must have ['winner','loser']"
     n_games = len(schedule)
     if n_games == 0:
-        cols = ["team", f"{prefix}wins", f"{prefix}losses"]
+        cols = ["team", f"{prefix}wins", f"{prefix}losses", f"{prefix}fbs_wins"]
         for i in range(1, K + 1):
             cols += [f"{prefix}wins_from_{i}best", f"{prefix}wins_from_{i}worst"]
         return pd.DataFrame(columns=cols)
@@ -83,6 +111,11 @@ def create_team_metrics(schedule: pd.DataFrame, K: int = 15, prefix: str = "") -
 
     wins = np.bincount(win_codes, minlength=T).astype(np.int16)
     losses = np.bincount(lose_codes, minlength=T).astype(np.int16)
+    if fbs_teams is None:
+        fbs_wins = wins
+    else:
+        loser_is_fbs = np.isin(teams.to_numpy(), list(fbs_teams))[lose_codes]
+        fbs_wins = np.bincount(win_codes[loser_is_fbs], minlength=T).astype(np.int16)
 
     # For each team: which opponents did they beat?
     order_w = np.argsort(win_codes, kind="mergesort")
@@ -102,16 +135,17 @@ def create_team_metrics(schedule: pd.DataFrame, K: int = 15, prefix: str = "") -
     worst = np.full((T, K), NO_LOSS, dtype=np.int16)
     for i in range(T):
         if beaten_lists[i].size:
-            b = np.sort(wins[beaten_lists[i]])[::-1]  # descending: best beaten opponents first
+            b = np.sort(fbs_wins[beaten_lists[i]])[::-1]  # descending: best beaten opponents first
             best[i, : min(K, b.size)] = b[:K]
         if lostto_lists[i].size:
-            w = np.sort(wins[lostto_lists[i]])  # ascending: weakest teams that beat you first
+            w = np.sort(fbs_wins[lostto_lists[i]])  # ascending: weakest teams that beat you first
             worst[i, : min(K, w.size)] = w[:K]
 
     data: dict = {
         "team": teams.to_numpy(),
         f"{prefix}wins": wins,
         f"{prefix}losses": losses,
+        f"{prefix}fbs_wins": fbs_wins,
     }
     for i in range(1, K + 1):
         data[f"{prefix}wins_from_{i}best"] = best[:, i - 1]
@@ -127,8 +161,9 @@ def get_worster(
     """
     Rank all teams by résumé, using last year's résumé as a tiebreaker.
 
-    Sort priority: wins → quality of beaten/lost-to opponents at each depth
-    (1 through K) → last year's equivalent metrics.
+    Sort priority: FBS wins → quality (FBS wins) of beaten/lost-to opponents
+    at each depth (1 through K) → last year's equivalent metrics. The full
+    record (wins/losses) is kept for display but doesn't affect the order.
 
     Args:
         df:    Current-season games DataFrame (from get_college_football_games).
@@ -136,15 +171,17 @@ def get_worster(
         K:     Résumé ladder depth (default 15).
 
     Returns:
-        DataFrame with columns ['team', 'wins', 'losses',
+        DataFrame with columns ['team', 'wins', 'losses', 'fbs_wins',
         'wins_from_1best', 'wins_from_1worst', ..., 'ly_wins', 'ly_losses',
-        'ly_wins_from_1best', ...], sorted by the cascading résumé key.
+        'ly_fbs_wins', 'ly_wins_from_1best', ...], sorted by the cascading résumé key.
     """
     cur_sched = _prepare_worster_schedule(df)
     ly_sched = _prepare_worster_schedule(ly_df)
 
-    cur_metrics = create_team_metrics(cur_sched, K=K, prefix="")
-    ly_metrics = create_team_metrics(ly_sched, K=K, prefix="ly_")
+    # Each season uses its own FBS membership, so teams moving up from FCS are
+    # judged by the division they played in that year.
+    cur_metrics = create_team_metrics(cur_sched, K=K, prefix="", fbs_teams=_fbs_teams(df))
+    ly_metrics = create_team_metrics(ly_sched, K=K, prefix="ly_", fbs_teams=_fbs_teams(ly_df))
 
     joined = (
         cur_metrics.set_index("team")
@@ -153,7 +190,7 @@ def get_worster(
     )
 
     # Fill NaNs for teams that didn't appear last year
-    ly_cols = ["ly_wins", "ly_losses"] + \
+    ly_cols = ["ly_wins", "ly_losses", "ly_fbs_wins"] + \
               [f"ly_wins_from_{i}best" for i in range(1, K + 1)] + \
               [f"ly_wins_from_{i}worst" for i in range(1, K + 1)]
     for c in ly_cols:
@@ -161,27 +198,26 @@ def get_worster(
             joined[c] = pd.to_numeric(joined[c], errors="coerce").fillna(0).astype(np.int16)
 
     # Enforce column order
-    ordered_cols = ["team", "wins", "losses"]
+    ordered_cols = ["team", "wins", "losses", "fbs_wins"]
     for i in range(1, K + 1):
         ordered_cols += [f"wins_from_{i}best", f"wins_from_{i}worst"]
-    ordered_cols += ["ly_wins", "ly_losses"]
+    ordered_cols += ["ly_wins", "ly_losses", "ly_fbs_wins"]
     for i in range(1, K + 1):
         ordered_cols += [f"ly_wins_from_{i}best", f"ly_wins_from_{i}worst"]
     joined = joined.reindex(columns=ordered_cols)
 
-    # Cascading sort
-    sort_cols = ["wins"]
-    asc_flags = [False]
-    for i in range(1, K + 1):
-        sort_cols += [f"wins_from_{i}best", f"wins_from_{i}worst"]
-        asc_flags += [False, False]
-    sort_cols += ["ly_wins"]
-    asc_flags += [False]
-    for i in range(1, K + 1):
-        sort_cols += [f"ly_wins_from_{i}best", f"ly_wins_from_{i}worst"]
-        asc_flags += [False, False]
+    return joined.sort_values(by=_sort_cols(K), ascending=False, kind="mergesort").reset_index(drop=True)
 
-    return joined.sort_values(by=sort_cols, ascending=asc_flags, kind="mergesort").reset_index(drop=True)
+
+def _sort_cols(K: int) -> list[str]:
+    """Cascading résumé sort key (all descending), shared by ranking and rating."""
+    cols = ["fbs_wins"]
+    for i in range(1, K + 1):
+        cols += [f"wins_from_{i}best", f"wins_from_{i}worst"]
+    cols += ["ly_fbs_wins"]
+    for i in range(1, K + 1):
+        cols += [f"ly_wins_from_{i}best", f"ly_wins_from_{i}worst"]
+    return cols
 
 
 def get_worster_rating(worster: pd.DataFrame, K: int = 15, r: float = 0.85) -> pd.Series:
@@ -189,8 +225,8 @@ def get_worster_rating(worster: pd.DataFrame, K: int = 15, r: float = 0.85) -> p
     Convert a sorted Worster DataFrame into a continuous rating on [-30, +30].
 
     For each adjacent pair of teams, finds the first sort column where they
-    differ (depth d, 0-indexed: d=0 is 'wins'). Assigns a raw gap of r^d,
-    so teams separated by wins get the largest gap and teams separated deep
+    differ (depth d, 0-indexed: d=0 is 'fbs_wins'). Assigns a raw gap of r^d,
+    so teams separated by FBS wins get the largest gap and teams separated deep
     in the résumé ladder get a much smaller gap.
 
     Raw gaps are normalized to sum to 60, then stacked from the top so the
@@ -208,13 +244,7 @@ def get_worster_rating(worster: pd.DataFrame, K: int = 15, r: float = 0.85) -> p
     """
     assert 0 < r <= 1, "r must be in (0, 1]"
 
-    sort_cols = ["wins"]
-    for i in range(1, K + 1):
-        sort_cols += [f"wins_from_{i}best", f"wins_from_{i}worst"]
-    sort_cols += ["ly_wins"]
-    for i in range(1, K + 1):
-        sort_cols += [f"ly_wins_from_{i}best", f"ly_wins_from_{i}worst"]
-    sort_cols = [c for c in sort_cols if c in worster.columns]
+    sort_cols = [c for c in _sort_cols(K) if c in worster.columns]
 
     n = len(worster)
     if n == 0:

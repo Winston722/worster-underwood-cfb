@@ -44,7 +44,7 @@ def test_adjusted_rating_constant_input():
 def _make_worster_df(wins_list: list[int]) -> pd.DataFrame:
     """
     Build a minimal Worster DataFrame where each team has a distinct win total
-    and all other columns are zero. All ties are broken at depth 0 (wins).
+    and all other columns are zero. All ties are broken at depth 0 (fbs_wins).
     """
     n = len(wins_list)
     K = 15
@@ -52,12 +52,14 @@ def _make_worster_df(wins_list: list[int]) -> pd.DataFrame:
         "team": [f"Team{i}" for i in range(n)],
         "wins": wins_list,
         "losses": [0] * n,
+        "fbs_wins": wins_list,
     }
     for i in range(1, K + 1):
         data[f"wins_from_{i}best"] = [0] * n
         data[f"wins_from_{i}worst"] = [0] * n
     data["ly_wins"] = [0] * n
     data["ly_losses"] = [0] * n
+    data["ly_fbs_wins"] = [0] * n
     for i in range(1, K + 1):
         data[f"ly_wins_from_{i}best"] = [0] * n
         data[f"ly_wins_from_{i}worst"] = [0] * n
@@ -67,7 +69,7 @@ def _make_worster_df(wins_list: list[int]) -> pd.DataFrame:
 def test_worster_rating_r1_uniform():
     """
     r=1 produces uniform spacing between every adjacent pair.
-    All ties here are broken at depth 0 (wins), so r^0=1 for every pair
+    All ties here are broken at depth 0 (fbs_wins), so r^0=1 for every pair
     regardless of r — verifying the linear baseline.
     """
     df = _make_worster_df([5, 4, 3, 2, 1])
@@ -96,15 +98,16 @@ def test_worster_rating_r1_matches_linear_scale():
 def test_worster_rating_decay_smaller_gap_for_deeper_tie():
     """
     With r < 1, a pair separated at a deeper sort column gets a smaller gap
-    than a pair separated at wins.
+    than a pair separated at FBS wins.
     """
     K = 15
-    # Team A vs B: differ at wins (depth 0) → gap = r^0 = 1
-    # Team B vs C: identical wins, differ at wins_from_1best (depth 1) → gap = r^1
+    # Team A vs B: differ at fbs_wins (depth 0) → gap = r^0 = 1
+    # Team B vs C: identical fbs_wins, differ at wins_from_1best (depth 1) → gap = r^1
     data: dict = {
         "team": ["A", "B", "C"],
-        "wins": [3, 2, 2],       # A vs B breaks at wins; B vs C tied on wins
+        "wins": [3, 2, 2],
         "losses": [0, 0, 0],
+        "fbs_wins": [3, 2, 2],   # A vs B breaks at fbs_wins; B vs C tied on fbs_wins
         "wins_from_1best": [0, 5, 3],  # B vs C breaks here
     }
     for i in range(2, K + 1):
@@ -113,6 +116,7 @@ def test_worster_rating_decay_smaller_gap_for_deeper_tie():
         data[f"wins_from_{i}worst"] = [0, 0, 0]
     data["ly_wins"] = [0, 0, 0]
     data["ly_losses"] = [0, 0, 0]
+    data["ly_fbs_wins"] = [0, 0, 0]
     for i in range(1, K + 1):
         data[f"ly_wins_from_{i}best"] = [0, 0, 0]
         data[f"ly_wins_from_{i}worst"] = [0, 0, 0]
