@@ -59,9 +59,14 @@ def _get_credentials():
 
 def _write_tab(sheet, tab_name: str, df: pd.DataFrame) -> None:
     """Clear a worksheet and write a DataFrame to it, creating the tab if needed."""
+    from gspread.exceptions import WorksheetNotFound
+
     try:
         ws = sheet.worksheet(tab_name)
-    except Exception:
+    except WorksheetNotFound:
+        # Only a genuinely missing tab is created. Any other failure (an API
+        # error, a network error) must propagate — otherwise we'd try to
+        # create a tab that already exists and mask the real error.
         ws = sheet.add_worksheet(title=tab_name, rows=500, cols=50)
     ws.clear()
     rows = [df.columns.tolist()] + df.fillna("").astype(str).values.tolist()
@@ -88,6 +93,8 @@ def write_to_sheets(
     """
     import gspread
 
+    from batch.gspread_retry import RetryingHTTPClient
+
     if sheet_id is None:
         # os.getenv's default only applies when the var is absent, not when
         # it's set-but-empty — which is exactly what GitHub Actions injects
@@ -95,7 +102,8 @@ def write_to_sheets(
         sheet_id = os.getenv("GOOGLE_SHEET_ID") or _DEFAULT_SHEET_ID
 
     creds = _get_credentials()
-    client = gspread.authorize(creds)
+    # Transient Sheets API errors (500s, rate limits) are retried with backoff.
+    client = gspread.authorize(creds, http_client=RetryingHTTPClient)
     sheet = client.open_by_key(sheet_id)
 
     _write_tab(sheet, "WU Shuttle", combined)
