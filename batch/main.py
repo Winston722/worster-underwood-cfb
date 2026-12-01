@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import os
+import traceback
 
 from dotenv import load_dotenv
 
@@ -19,6 +20,15 @@ from batch.model import build_all_outputs
 from batch.sheets import write_to_sheets
 
 from batch.database import write_to_database
+
+
+class PublishError(RuntimeError):
+    """One or more outputs failed to publish. Raised only after every output
+    has been attempted, so one failing destination never blocks another."""
+
+    def __init__(self, failed: list[str]):
+        self.failed = failed
+        super().__init__(f"Failed to publish to: {', '.join(failed)}")
 
 
 def run(year: int | None = None, force_refresh: bool = False) -> None:
@@ -43,14 +53,31 @@ def run(year: int | None = None, force_refresh: bool = False) -> None:
     print(f"  Combined:  {len(combined)} FBS teams ranked")
     print(f"  Upcoming:  {len(upcoming)} unplayed games")
 
-    print("Writing to Google Sheets...")
-    write_to_sheets(underwood, worster, combined, upcoming)
+    # Each destination is written independently: a failure in one is reported
+    # but doesn't stop the others. The database goes first because it is what
+    # the website reads; the spreadsheet is secondary.
+    failed: list[str] = []
 
     if os.getenv("DATABASE_URL"):
         print("Writing to database...")
-        write_to_database(underwood, worster, combined, upcoming, season=year)
+        try:
+            write_to_database(underwood, worster, combined, upcoming, season=year)
+        except Exception:
+            traceback.print_exc()
+            failed.append("database")
     else:
         print("DATABASE_URL not set — skipping database write.")
+
+    print("Writing to Google Sheets...")
+    try:
+        write_to_sheets(underwood, worster, combined, upcoming)
+    except Exception:
+        traceback.print_exc()
+        failed.append("Google Sheets")
+
+    if failed:
+        # Fail the run (non-zero exit) so the failure is still visible in CI.
+        raise PublishError(failed)
 
     print("Done.")
 

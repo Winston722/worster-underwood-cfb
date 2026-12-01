@@ -19,7 +19,8 @@ batch/
     main.py               # CLI entry point
     model.py              # Shapes model outputs into DataFrames
     sheets.py             # Google Sheets writer
-    database.py           # Database writer (stub, not yet implemented)
+    gspread_retry.py      # Retries transient Google Sheets API errors
+    database.py           # Postgres writer (feeds the website)
 ```
 
 ---
@@ -83,7 +84,9 @@ python -m batch.main --year 2025     # specific year
 python -m batch.main --force-refresh # bypass cache, re-fetch from API
 ```
 
-**Flow:** fetch data → run Underwood + Worster → filter to FBS → write to Google Sheets
+**Flow:** fetch data → run Underwood + Worster → filter to FBS → write to Postgres (if `DATABASE_URL` is set) → write to Google Sheets
+
+The two writes are independent: if one fails, the other still runs, and the job then exits non-zero naming what failed. Postgres goes first because the website reads it. Transient Sheets API errors (5xx, 429, rate-limit 403s, network errors) are retried up to 4 times with backoff; permission errors are not retried.
 
 Google Sheets tabs:
 - `Underwood Shuttle` — power ratings

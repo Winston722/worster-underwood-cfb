@@ -56,3 +56,37 @@ def test_writes_all_four_tabs():
         "Worster Shuttle",
         "Upcoming Shuttle",
     }
+
+
+def test_uses_retrying_http_client():
+    from batch.gspread_retry import RetryingHTTPClient
+
+    with patch("gspread.authorize", return_value=MagicMock()) as authorize, \
+         patch.object(sheets, "_get_credentials", return_value=object()):
+        sheets.write_to_sheets(*DUMMY_DFS)
+    assert authorize.call_args.kwargs["http_client"] is RetryingHTTPClient
+
+
+def test_missing_tab_is_created():
+    from gspread.exceptions import WorksheetNotFound
+
+    sheet = MagicMock()
+    sheet.worksheet.side_effect = WorksheetNotFound("WU Shuttle")
+    sheets._write_tab(sheet, "WU Shuttle", DUMMY_DFS[0])
+    sheet.add_worksheet.assert_called_once()
+    sheet.add_worksheet.return_value.update.assert_called_once()
+
+
+def test_api_error_looking_up_tab_propagates_without_creating_one():
+    # A failed lookup is not the same as a missing tab: creating one would
+    # fail with "already exists" and hide the real error.
+    import pytest
+    from gspread.exceptions import APIError
+
+    sheet = MagicMock()
+    sheet.worksheet.side_effect = APIError(MagicMock(
+        json=lambda: {"error": {"code": 500, "message": "Internal error"}}
+    ))
+    with pytest.raises(APIError):
+        sheets._write_tab(sheet, "WU Shuttle", DUMMY_DFS[0])
+    sheet.add_worksheet.assert_not_called()
